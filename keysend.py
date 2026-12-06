@@ -6,8 +6,9 @@ INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
 MAPVK_VK_TO_VSC = 0
 
-# Virtual-key codes for F13..F24 (VK_F13 = 0x7C).
-VK_F13 = 0x7C
+VK_F1 = 0x70         # VK_F1..VK_F12 are 0x70..0x7B
+VK_LSHIFT = 0xA0
+VK_LCONTROL = 0xA2
 
 ULONG_PTR = ctypes.c_size_t
 
@@ -52,18 +53,39 @@ def _send(vk, down):
 
 
 class KeySender:
-    """Tracks which keys are held so each press and release is sent once, not on every poll."""
+    """Tracks which keys are held so each press and release is sent once, not on every poll.
+
+    A key can carry modifiers (for example Ctrl). A modifier goes down with the first key that needs it and
+    comes up when the last key that needs it is released, so two keys sharing Ctrl do not cut each other off.
+    """
 
     def __init__(self):
-        self._down = set()
+        self._down = {}   # key -> modifiers pressed with it
+        self._mods = {}   # modifier -> number of held keys using it
 
-    def set(self, vk, down):
+    def _mod_down(self, m):
+        if self._mods.get(m, 0) == 0:
+            _send(m, True)
+        self._mods[m] = self._mods.get(m, 0) + 1
+
+    def _mod_up(self, m):
+        self._mods[m] -= 1
+        if self._mods[m] == 0:
+            _send(m, False)
+
+    def set(self, vk, down, mods=()):
         if down and vk not in self._down:
+            for m in mods:
+                self._mod_down(m)
             if _send(vk, True):
-                self._down.add(vk)
+                self._down[vk] = tuple(mods)
+            else:
+                for m in mods:
+                    self._mod_up(m)
         elif not down and vk in self._down:
             _send(vk, False)
-            self._down.discard(vk)
+            for m in self._down.pop(vk):
+                self._mod_up(m)
 
     def release_all(self):
         for vk in list(self._down):

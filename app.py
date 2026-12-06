@@ -101,7 +101,7 @@ class App:
         self.var_tray = tk.BooleanVar(value=bool(self.settings["minimize_to_tray"]))
         ttk.Checkbutton(f, text="Hide the original controller from games (uses the HidHide driver)",
                         variable=self.var_hide, command=self.on_hide).grid(row=3, column=0, sticky="w", pady=(12, 0))
-        ttk.Checkbutton(f, text="Send extra buttons as keys: L4 = F13, R4 = F14, PL = F15, PR = F16",
+        ttk.Checkbutton(f, text="Send extra buttons as Ctrl+Shift+F9 to F12 (L4, R4, PL, PR)",
                         variable=self.var_keys, command=self.on_keys).grid(row=4, column=0, sticky="w")
         ttk.Checkbutton(f, text="Start with Windows", variable=self.var_startup,
                         command=self.on_startup).grid(row=5, column=0, sticky="w")

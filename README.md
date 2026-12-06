@@ -62,7 +62,7 @@ Without this option, games can see two controllers: the real DInput pad and the 
 
 ### Extra buttons as keyboard keys
 
-An Xbox 360 pad cannot carry back paddles or other extra buttons. With **Send extra buttons as keys** ticked, D2X presses a keyboard key for each of them instead, while the normal controls still go through the virtual Xbox pad: **L4 = F13, R4 = F14, PL = F15, PR = F16**. Bind those keys in the game, or in an addon that reads them (for example EasyControllerWowForever's "Identify paddles").
+An Xbox 360 pad cannot carry back paddles or other extra buttons. With **Send extra buttons as keys** ticked, D2X presses a keyboard key for each of them instead, while the normal controls still go through the virtual Xbox pad: **L4 = Ctrl+Shift+F9, R4 = Ctrl+Shift+F10, PL = Ctrl+Shift+F11, PR = Ctrl+Shift+F12**. Bind those key combinations in the game's own keybinding screen, or in an addon that reads them. (F13 to F16 would be less likely to clash with anything, but World of Warcraft: Forever's Keybindings window did not accept them.)
 
 - The option is off by default. It only does something if the selected mapping has bindings for L4, R4, PL or PR (the last four steps of **New mapping...**; skip any you do not have).
 - Keys are sent with Windows' SendInput. A game running as administrator ignores keys from a D2X that is not, so run both the same way.
@@ -115,7 +115,7 @@ Bug fixes and other improvements are welcome too.
 ## Known limits
 
 - Xbox 360 style pads are hidden from the list: they are already XInput, and the virtual pad itself is one.
-- An Xbox 360 pad has 10 buttons plus the D-pad and Guide, so extra buttons (back paddles and similar) cannot be passed on as controller buttons. They can be sent as F13 to F16 keys instead (see above).
+- An Xbox 360 pad has 10 buttons plus the D-pad and Guide, so extra buttons (back paddles and similar) cannot be passed on as controller buttons. They can be sent as Ctrl+Shift+F9 to F12 key presses instead (see above).
 - On some pads the triggers are reported as plain buttons, so they are fully on or off (see above).
 - The real DInput pad stays visible to games next to the virtual one unless you tick **Hide the original controller from games** (needs the HidHide driver).
 - Windows 11 is untested.

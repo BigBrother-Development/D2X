@@ -47,8 +47,10 @@ STEPS = [
 ]
 
 # Extra buttons that an Xbox 360 pad cannot carry, sent as keyboard keys when the option is on:
-# L4 = F13, R4 = F14, PL = F15, PR = F16.
-EXTRA_KEYS = {k: keysend.VK_F13 + i for i, k in enumerate(("L4", "R4", "PL", "PR"))}
+# L4 = Ctrl+Shift+F9, R4 = Ctrl+Shift+F10, PL = Ctrl+Shift+F11, PR = Ctrl+Shift+F12. (WoW's Keybindings
+# window did not accept F13 to F16, so these are F9 to F12 with two modifiers.)  name -> (modifiers, key)
+_EXTRA_MODS = (keysend.VK_LCONTROL, keysend.VK_LSHIFT)
+EXTRA_KEYS = {k: (_EXTRA_MODS, keysend.VK_F1 + 8 + i) for i, k in enumerate(("L4", "R4", "PL", "PR"))}
 
 
 # While no pad is held, how often to fully re-initialise SDL's joystick list as a fallback for missed hotplugs.
@@ -217,7 +219,7 @@ class Engine(threading.Thread):
         self._hide_next = 0.0
 
     def set_extra_keys(self, on):
-        """Send the extra buttons (L4, R4, PL, PR) as keyboard keys F13 to F16."""
+        """Send the extra buttons (L4, R4, PL, PR) as keyboard keys (Ctrl+Shift+F9 to F12)."""
         with self._lock:
             self.extra_keys_enabled = bool(on)
 
@@ -442,8 +444,8 @@ class Engine(threading.Thread):
         with self._lock:
             send_keys = self.extra_keys_enabled
         if send_keys:
-            for k, vk in EXTRA_KEYS.items():
-                self.keys.set(vk, is_active(bind.get(k), snap))
+            for k, (mods, vk) in EXTRA_KEYS.items():
+                self.keys.set(vk, is_active(bind.get(k), snap), mods)
         else:
             self.keys.release_all()
 
