@@ -32,6 +32,7 @@ class App:
         self._apply_mapping_to_engine(self.settings.get("mapping"))
         self.engine.set_device(self.settings.get("device"))
         self.engine.set_hide(self.settings.get("hide_device"))
+        self.engine.set_extra_keys(self.settings.get("extra_keys"))
         self.engine.start()
 
         self.root = root = tk.Tk()
@@ -95,16 +96,19 @@ class App:
         self.refresh_mappings()
 
         self.var_hide = tk.BooleanVar(value=bool(self.settings.get("hide_device")))
+        self.var_keys = tk.BooleanVar(value=bool(self.settings.get("extra_keys")))
         self.var_startup = tk.BooleanVar(value=storage.startup_enabled())
         self.var_tray = tk.BooleanVar(value=bool(self.settings["minimize_to_tray"]))
         ttk.Checkbutton(f, text="Hide the original controller from games (uses the HidHide driver)",
                         variable=self.var_hide, command=self.on_hide).grid(row=3, column=0, sticky="w", pady=(12, 0))
+        ttk.Checkbutton(f, text="Send extra buttons as keys: L4 = F13, R4 = F14, PL = F15, PR = F16",
+                        variable=self.var_keys, command=self.on_keys).grid(row=4, column=0, sticky="w")
         ttk.Checkbutton(f, text="Start with Windows", variable=self.var_startup,
-                        command=self.on_startup).grid(row=4, column=0, sticky="w")
+                        command=self.on_startup).grid(row=5, column=0, sticky="w")
         ttk.Checkbutton(f, text="Minimize to tray", variable=self.var_tray,
-                        command=self.on_tray_opt).grid(row=5, column=0, sticky="w")
+                        command=self.on_tray_opt).grid(row=6, column=0, sticky="w")
         ttk.Label(f, text="Keep this program running while you play.", foreground="#666666").grid(
-            row=6, column=0, sticky="w", pady=(10, 0))
+            row=7, column=0, sticky="w", pady=(10, 0))
 
     def refresh_mappings(self, select=None):
         names = storage.list_mappings()
@@ -217,6 +221,11 @@ class App:
         self.settings["hide_device"] = bool(self.var_hide.get())
         storage.save_settings(self.settings)
         self.engine.set_hide(self.settings["hide_device"])
+
+    def on_keys(self):
+        self.settings["extra_keys"] = bool(self.var_keys.get())
+        storage.save_settings(self.settings)
+        self.engine.set_extra_keys(self.settings["extra_keys"])
 
     def install_hidhide(self):
         if not messagebox.askokcancel(

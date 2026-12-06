@@ -11,6 +11,7 @@ import copy, ctypes, importlib.util, shutil, subprocess, sys, threading, time, t
 import pygame
 import storage
 import hidhide
+import keysend
 
 # Xbox 360 pads (including our own virtual one) are already XInput: never offer them as a source.
 EXCLUDE_VIDPID = {"045E:028E"}
@@ -38,7 +39,20 @@ STEPS = [
     ("LY", "Push the LEFT stick fully UP and hold", "stick"),
     ("RX", "Push the RIGHT stick fully RIGHT and hold", "stick"),
     ("RY", "Push the RIGHT stick fully UP and hold", "stick"),
+    # An Xbox 360 pad has no such buttons, so these can only be sent as keyboard keys (see EXTRA_KEYS).
+    ("L4", "Extra button L4 (a back paddle or extra shoulder button). Skip if none", "btn"),
+    ("R4", "Extra button R4 (a back paddle or extra shoulder button). Skip if none", "btn"),
+    ("PL", "Extra button PL (another back paddle). Skip if none", "btn"),
+    ("PR", "Extra button PR (another back paddle). Skip if none", "btn"),
 ]
+
+# Extra buttons that an Xbox 360 pad cannot carry, sent as keyboard keys when the option is on:
+# L4 = F13, R4 = F14, PL = F15, PR = F16.
+EXTRA_KEYS = {k: keysend.VK_F13 + i for i, k in enumerate(("L4", "R4", "PL", "PR"))}
+
+
+# While no pad is held, how often to fully re-initialise SDL's joystick list as a fallback for missed hotplugs.
+REINIT_SECS = 5.0
 
 
 class Cancelled(Exception):
@@ -164,7 +178,11 @@ class Engine(threading.Thread):
         self.device_pref = None
         self.vg = None
         self.pad = None
+        self._btn_table = None
+        self._last_rep = None    # bytes of the last report sent to the virtual pad
         self.hide_enabled = False
+        self.extra_keys_enabled = False
+        self.keys = keysend.KeySender()   # only touched from the engine thread
         self.hider = hidhide.Hider()
         self._hide_next = 0.0
         self._hid_dirty = True   # first pass also cleans up after a crashed earlier run
@@ -197,6 +215,11 @@ class Engine(threading.Thread):
         with self._lock:
             self.hide_enabled = bool(on)
         self._hide_next = 0.0
+
+    def set_extra_keys(self, on):
+        """Send the extra buttons (L4, R4, PL, PR) as keyboard keys F13 to F16."""
+        with self._lock:
+            self.extra_keys_enabled = bool(on)
 
     def retry_driver(self):
         self._retry_driver.set()
@@ -231,6 +254,8 @@ class Engine(threading.Thread):
         try:
             import vgamepad as vg
             self.vg = vg
+            self._btn_table = None
+            self._last_rep = None
             self.pad = vg.VX360Gamepad()
             self._set(driver="ok", driver_msg="")
         except RuntimeError as e:
@@ -242,6 +267,8 @@ class Engine(threading.Thread):
             self._set(driver="error", driver_msg=f"{type(e).__name__}: {e}")
 
     def _release(self):
+        self._last_rep = None
+        self.keys.release_all()
         if self.pad is not None:
             try:
                 self.pad.reset()
@@ -290,6 +317,7 @@ class Engine(threading.Thread):
         pygame.joystick.init()
         held = None
         next_scan = 0.0
+        next_reinit = 0.0
         next_drv = 0.0
         while not self.quit_evt.is_set():
             now = time.time()
@@ -320,9 +348,15 @@ class Engine(threading.Thread):
             force = self._rescan.is_set()
             if force or added or now >= next_scan:
                 self._rescan.clear()
-                if held is None or force:
+                # Re-initialising SDL's joystick subsystem enumerates every DirectInput device (slow, and it
+                # leaks a little each time), so it only happens on request or as a slow fallback while no
+                # pad is held. Never in response to JOYDEVICEADDED: init itself posts one for every attached
+                # pad (our own virtual Xbox pad included), which used to make this loop re-init forever.
+                if force or (held is None and now >= next_reinit):
                     pygame.joystick.quit()
                     pygame.joystick.init()
+                    pygame.event.clear(pygame.JOYDEVICEADDED)
+                    next_reinit = now + REINIT_SECS
                     held = None
                 devices = self._scan()
                 self._set(devices=devices)
@@ -354,6 +388,7 @@ class Engine(threading.Thread):
                 self._apply(snap, m)
                 time.sleep(0.004)
             else:
+                self.keys.release_all()  # no pad or mapping to read: never leave a key held down
                 time.sleep(0.05)
 
     def _sync_hide(self, held, now):
@@ -375,20 +410,23 @@ class Engine(threading.Thread):
             self._hid_dirty = True
             self._set(hide="ok" if ok else "error", hide_msg=msg)
 
+    def _button_table(self):
+        if self._btn_table is None:
+            B = self.vg.XUSB_BUTTON
+            self._btn_table = {
+                "A": B.XUSB_GAMEPAD_A, "B": B.XUSB_GAMEPAD_B, "X": B.XUSB_GAMEPAD_X, "Y": B.XUSB_GAMEPAD_Y,
+                "LB": B.XUSB_GAMEPAD_LEFT_SHOULDER, "RB": B.XUSB_GAMEPAD_RIGHT_SHOULDER,
+                "BACK": B.XUSB_GAMEPAD_BACK, "START": B.XUSB_GAMEPAD_START, "GUIDE": B.XUSB_GAMEPAD_GUIDE,
+                "LS": B.XUSB_GAMEPAD_LEFT_THUMB, "RS": B.XUSB_GAMEPAD_RIGHT_THUMB,
+                "DUP": B.XUSB_GAMEPAD_DPAD_UP, "DDOWN": B.XUSB_GAMEPAD_DPAD_DOWN,
+                "DLEFT": B.XUSB_GAMEPAD_DPAD_LEFT, "DRIGHT": B.XUSB_GAMEPAD_DPAD_RIGHT,
+            }
+        return self._btn_table
+
     def _apply(self, snap, m):
-        vg = self.vg
-        B = vg.XUSB_BUTTON
         bind = m.get("bindings", {})
         pad = self.pad
-        table = {
-            "A": B.XUSB_GAMEPAD_A, "B": B.XUSB_GAMEPAD_B, "X": B.XUSB_GAMEPAD_X, "Y": B.XUSB_GAMEPAD_Y,
-            "LB": B.XUSB_GAMEPAD_LEFT_SHOULDER, "RB": B.XUSB_GAMEPAD_RIGHT_SHOULDER,
-            "BACK": B.XUSB_GAMEPAD_BACK, "START": B.XUSB_GAMEPAD_START, "GUIDE": B.XUSB_GAMEPAD_GUIDE,
-            "LS": B.XUSB_GAMEPAD_LEFT_THUMB, "RS": B.XUSB_GAMEPAD_RIGHT_THUMB,
-            "DUP": B.XUSB_GAMEPAD_DPAD_UP, "DDOWN": B.XUSB_GAMEPAD_DPAD_DOWN,
-            "DLEFT": B.XUSB_GAMEPAD_DPAD_LEFT, "DRIGHT": B.XUSB_GAMEPAD_DPAD_RIGHT,
-        }
-        for k, xb in table.items():
+        for k, xb in self._button_table().items():
             if is_active(bind.get(k), snap):
                 pad.press_button(xb)
             else:
@@ -397,7 +435,17 @@ class Engine(threading.Thread):
         pad.right_trigger_float(trigger_value(bind.get("RT"), snap))
         pad.left_joystick_float(stick_value(bind.get("LX"), snap), stick_value(bind.get("LY"), snap))
         pad.right_joystick_float(stick_value(bind.get("RX"), snap), stick_value(bind.get("RY"), snap))
-        pad.update()
+        rep = bytes(pad.report)
+        if rep != self._last_rep:  # only talk to the driver when something actually changed
+            pad.update()
+            self._last_rep = rep
+        with self._lock:
+            send_keys = self.extra_keys_enabled
+        if send_keys:
+            for k, vk in EXTRA_KEYS.items():
+                self.keys.set(vk, is_active(bind.get(k), snap))
+        else:
+            self.keys.release_all()
 
     # -- mapping wizard (runs on the engine thread) --
     def _pump(self, iid):

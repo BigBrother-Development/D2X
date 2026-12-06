@@ -13,7 +13,7 @@ SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 LOG_FILE = os.path.join(DATA_DIR, "d2x.log")
 
 DEFAULT_SETTINGS = {"mapping": None, "device": None, "minimize_to_tray": False, "hide_device": False,
-                    "seeded": False}
+                    "extra_keys": False, "seeded": False}
 
 
 def ensure_dirs():

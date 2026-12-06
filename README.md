@@ -47,6 +47,7 @@ Window options:
 - **Controller:** `Auto` matches the connected controller to the selected mapping by its USB vendor:product ID. Pick a specific controller to override that. **Refresh** rescans.
 - **Mapping:** the mapping to use. Buttons: **New mapping...**, **Delete**, **Open folder**.
 - **Hide the original controller from games:** see the next section.
+- **Send extra buttons as keys:** see "Extra buttons as keyboard keys" below.
 - **Start with Windows:** adds a per-user startup entry (no admin needed). It starts hidden in the tray, or minimized if the tray option is off.
 - **Minimize to tray:** minimize and the close button hide the window to the system tray. Right-click the tray icon for Show and Exit.
 
@@ -59,6 +60,14 @@ Without this option, games can see two controllers: the real DInput pad and the 
 - Turning the option on also switches HidHide's global "hiding active" flag on if it was off, and puts it back when you exit.
 - Hiding was tested only with the 8BitDo Ultimate 2 over Bluetooth. USB pads are matched by their `USB\` and `HID\` device nodes, which is untested.
 
+### Extra buttons as keyboard keys
+
+An Xbox 360 pad cannot carry back paddles or other extra buttons. With **Send extra buttons as keys** ticked, D2X presses a keyboard key for each of them instead, while the normal controls still go through the virtual Xbox pad: **L4 = F13, R4 = F14, PL = F15, PR = F16**. Bind those keys in the game, or in an addon that reads them (for example EasyControllerWowForever's "Identify paddles").
+
+- The option is off by default. It only does something if the selected mapping has bindings for L4, R4, PL or PR (the last four steps of **New mapping...**; skip any you do not have).
+- Keys are sent with Windows' SendInput. A game running as administrator ignores keys from a D2X that is not, so run both the same way.
+- Each button press sends exactly one key press. D2X does not repeat, combine or time anything.
+
 ## Creating a mapping for your controller
 
 Each controller reports its buttons differently, so a mapping tells the program which physical control is which Xbox control. If your controller has no mapping yet:
@@ -66,7 +75,7 @@ Each controller reports its buttons differently, so a mapping tells the program 
 1. Connect the controller and open the program.
 2. Select your controller in the controller dropdown (leave `Auto` if only one is connected).
 3. Click **New mapping...** and type a name, for example `Brand Model`.
-4. Follow the prompts. Press or move each control when asked: A, B, X, Y, LB, RB, Back, Start, Guide, stick clicks, D-pad, triggers, then both sticks.
+4. Follow the prompts. Press or move each control when asked: A, B, X, Y, LB, RB, Back, Start, Guide, stick clicks, D-pad, triggers, both sticks, then the extra buttons L4, R4, PL and PR (skip the ones you do not have).
    - For the stick steps, push the stick fully in the direction asked and hold it.
    - If your controller has no such control, or you do not want to map it, click **Skip this control** to move on.
    - **Cancel** abandons the wizard without saving.
@@ -106,7 +115,7 @@ Bug fixes and other improvements are welcome too.
 ## Known limits
 
 - Xbox 360 style pads are hidden from the list: they are already XInput, and the virtual pad itself is one.
-- An Xbox 360 pad has 10 buttons plus the D-pad and Guide, so extra buttons (back paddles and similar) cannot be passed on.
+- An Xbox 360 pad has 10 buttons plus the D-pad and Guide, so extra buttons (back paddles and similar) cannot be passed on as controller buttons. They can be sent as F13 to F16 keys instead (see above).
 - On some pads the triggers are reported as plain buttons, so they are fully on or off (see above).
 - The real DInput pad stays visible to games next to the virtual one unless you tick **Hide the original controller from games** (needs the HidHide driver).
 - Windows 11 is untested.
