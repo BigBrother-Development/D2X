@@ -1,5 +1,5 @@
 """D2X (DInput to XInput): graphical front end."""
-import atexit, ctypes, faulthandler, os, queue, sys, threading, time, traceback
+import atexit, ctypes, faulthandler, os, queue, sys, threading, time, traceback, webbrowser
 
 if "--watch" in sys.argv:  # exit watcher process (see watcher.py): must not load pygame or tkinter
     import watcher
@@ -10,8 +10,10 @@ import engine as eng  # must be imported first: sets the SDL environment before 
 import hidhide
 import perf
 import storage
+import updater
 import watcher
 from icon import make_icon
+from version import VERSION
 
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
@@ -29,6 +31,9 @@ class App:
         self.settings = storage.load_settings()
         storage.migrate_startup()
         self.q = queue.Queue()
+        self.upd_info = None
+        self.upd_busy = False
+        self.closing = False
         self.tray = None
         self.wiz = None            # wizard dialog widgets
         self.wiz_handled = True
@@ -58,6 +63,8 @@ class App:
             else:
                 root.iconify()
         root.after(150, self.poll)
+        if not screenshot:
+            root.after(5000, self.auto_check)
         if screenshot:
             root.after(2500, self._shot)
 
@@ -117,6 +124,21 @@ class App:
                         command=self.on_tray_opt).grid(row=6, column=0, sticky="w")
         ttk.Label(f, text="Keep this program running while you play.", foreground="#666666").grid(
             row=7, column=0, sticky="w", pady=(10, 0))
+
+        self.upd = ttk.Frame(f)   # shown only when there is something to say about an update
+        self.upd.columnconfigure(0, weight=1)
+        self.lbl_upd = ttk.Label(self.upd, text="")
+        self.lbl_upd.grid(row=0, column=0, sticky="w")
+        self.btn_upd = ttk.Button(self.upd, text="Update", command=self.on_update)
+        self.btn_upd.grid(row=0, column=1, padx=(6, 0))
+        self.btn_later = ttk.Button(self.upd, text="Later", command=self.upd_hide)
+        self.btn_later.grid(row=0, column=2, padx=(6, 0))
+        vf = ttk.Frame(f)
+        vf.grid(row=9, column=0, sticky="ew", pady=(10, 0))
+        vf.columnconfigure(0, weight=1)
+        ttk.Label(vf, text="Version " + VERSION, foreground="#666666").grid(row=0, column=0, sticky="w")
+        self.btn_check = ttk.Button(vf, text="Check for updates", command=lambda: self.check_updates(True))
+        self.btn_check.grid(row=0, column=1)
 
     def refresh_mappings(self, select=None):
         names = storage.list_mappings()
@@ -261,6 +283,121 @@ class App:
         self.settings["minimize_to_tray"] = bool(self.var_tray.get())
         storage.save_settings(self.settings)
 
+    # ---- updates ----
+    def upd_show(self, text, button=None, later=False):
+        self.lbl_upd.config(text=text)
+        if button:
+            self.btn_upd.config(text=button, state="normal")
+            self.btn_upd.grid()
+        else:
+            self.btn_upd.grid_remove()
+        if later:
+            self.btn_later.grid()
+        else:
+            self.btn_later.grid_remove()
+        self.upd.grid(row=8, column=0, sticky="ew", pady=(10, 0))
+
+    def upd_hide(self):
+        self.upd.grid_remove()
+
+    def upd_note(self, text):
+        """A message with no buttons ("Up to date"): show it briefly."""
+        self.upd_show(text)
+        self.root.after(6000, lambda: self.upd_hide() if self.lbl_upd.cget("text") == text else None)
+
+    def check_updates(self, manual=False):
+        """Ask GitHub for a newer release on a background thread. The answer arrives through the queue."""
+        if self.upd_busy:
+            return
+        self.upd_busy = True
+        if manual:
+            self.btn_check.state(["disabled"])
+
+        def work():
+            try:
+                self.q.put(("upd_checked", manual, updater.check()))
+            except updater.UpdateError as e:
+                storage.log("update check failed: %s (%r)" % (e, e.__cause__))
+                self.q.put(("upd_check_failed", manual, str(e)))
+            except Exception:
+                storage.log("update check failed\n" + traceback.format_exc())
+                self.q.put(("upd_check_failed", manual, "Check failed"))
+        threading.Thread(target=work, name="update-check", daemon=True).start()
+
+    def auto_check(self):
+        """At start (after a short delay) and then hourly: ask only if the last good check is over a day old."""
+        if time.time() - self.settings.get("update_checked", 0) >= updater.CHECK_EVERY:
+            self.check_updates(False)
+        self.root.after(3600 * 1000, self.auto_check)
+
+    def on_update(self):
+        info = self.upd_info
+        if not info:
+            return
+        if not info["asset"] or not updater.can_install():
+            webbrowser.open(info["page"])
+            return
+        self.upd_busy = True
+        self.btn_upd.config(state="disabled")
+        self.btn_later.grid_remove()
+        self.upd_show("Downloading 0%", None, later=False)
+
+        def work():
+            try:
+                path = updater.download(info, updater.new_file_path(),
+                                        lambda pct: self.q.put(("upd_progress", pct)))
+                self.q.put(("upd_ready", path))
+            except updater.UpdateError as e:
+                storage.log("update download failed: %s (%r)" % (e, e.__cause__))
+                self.q.put(("upd_failed", str(e)))
+            except Exception:
+                storage.log("update download failed\n" + traceback.format_exc())
+                self.q.put(("upd_failed", "The download did not finish"))
+        threading.Thread(target=work, name="update-download", daemon=True).start()
+
+    def upd_install(self, path):
+        self.upd_show("Installing", None, later=False)
+        self.root.update_idletasks()
+        try:
+            started = updater.install(path)
+        except updater.UpdateError as e:
+            self.upd_busy = False
+            self.upd_show(str(e), "Retry", later=True)
+            return
+        if started:
+            self.quit()
+        else:
+            self.upd_busy = False
+            self.upd_show("Updated. Restart D2X to finish", None, later=False)
+
+    def _upd_msg(self, msg):
+        kind = msg[0]
+        if kind == "upd_checked":
+            _, manual, info = msg
+            self.upd_busy = False
+            self.btn_check.state(["!disabled"])
+            self.settings["update_checked"] = time.time()
+            storage.save_settings(self.settings)
+            self.upd_info = info
+            if info:
+                self.upd_show("Version %s available" % info["version"],
+                              "Update" if info["asset"] and updater.can_install() else "Download", later=True)
+            elif manual:
+                self.upd_note("Up to date")
+        elif kind == "upd_check_failed":
+            _, manual, text = msg
+            self.upd_busy = False
+            self.btn_check.state(["!disabled"])
+            if manual:
+                self.upd_note(text)
+        elif kind == "upd_progress":
+            self.lbl_upd.config(text="Downloading %d%%" % msg[1])
+        elif kind == "upd_ready":
+            self.upd_install(msg[1])
+        elif kind == "upd_failed":
+            self.upd_busy = False
+            self.upd_show(msg[1], "Retry", later=True)
+
     # ---- tray ----
     def to_tray(self):
         if self.tray:
@@ -294,6 +431,7 @@ class App:
             self.quit()
 
     def quit(self):
+        self.closing = True
         self.engine.stop()
         self.engine.join(2)
         if self.tray:
@@ -314,7 +452,8 @@ class App:
             self._poll()
         except Exception:
             self._log()
-        self.root.after(150, self.poll)
+        if not self.closing:
+            self.root.after(150, self.poll)
 
     def _poll(self):
         while True:
@@ -322,7 +461,11 @@ class App:
                 msg = self.q.get_nowait()
             except queue.Empty:
                 break
-            if msg == "show":
+            if isinstance(msg, tuple):
+                self._upd_msg(msg)
+                if self.closing:
+                    return
+            elif msg == "show":
                 self.from_tray()
             elif msg == "quit":
                 self.quit()
@@ -418,9 +561,21 @@ class App:
         self.quit()
 
 
-def single_instance():
-    ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\D2XSingleInstance")
-    return ctypes.windll.kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+def single_instance(wait=0.0):
+    """True if this is the only D2X. With `wait` (after an update) keep trying that many seconds, because the
+    old instance is still shutting down."""
+    k = ctypes.windll.kernel32
+    k.CreateMutexW.restype = ctypes.c_void_p
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    end = time.time() + wait
+    while True:
+        h = k.CreateMutexW(None, False, "Local\\D2XSingleInstance")
+        if k.GetLastError() != 183:  # ERROR_ALREADY_EXISTS
+            return True              # keep the handle open for the life of the process
+        k.CloseHandle(h)             # otherwise our own handle would keep the mutex alive after the old one exits
+        if time.time() >= end:
+            return False
+        time.sleep(0.25)
 
 
 def setup_diagnostics():
@@ -448,12 +603,13 @@ def main():
         pass
     args = sys.argv[1:]
     shot = args[args.index("--screenshot") + 1] if "--screenshot" in args else None
-    if not shot and not single_instance():
+    if not shot and not single_instance(20.0 if "--updated" in args else 0.0):
         ctypes.windll.user32.MessageBoxW(0, "D2X is already running (check the system tray).",
                                          storage.APP_NAME, 0x40)
         return
     setup_diagnostics()
     perf.boost_process()
+    updater.cleanup_later()
     if not shot:
         watcher.spawn(os.getpid())
     try:

@@ -1,6 +1,8 @@
 # Builds dist\D2X.exe (single file, no console window). It bundles the ViGEmBus driver
 # installer (shipped inside vgamepad), the HidHide installer (downloaded into vendor\) and the default mappings.
+# Optional: .\build.ps1 -Dist some\folder builds there instead of dist (useful while dist\D2X.exe is running).
 # Setup once:  python -m venv .venv ; .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+param([string]$Dist = 'dist')
 Set-Location $PSScriptRoot
 $py = '.\.venv\Scripts\python.exe'
 New-Item -ItemType Directory -Force assets | Out-Null
@@ -19,6 +21,6 @@ $maps = (Resolve-Path 'mappings').Path
 # PyInstaller logs to stderr, so do not let PowerShell treat that as a failure; check the exit code instead.
 & $py -m PyInstaller --noconfirm --onefile --windowed --name D2X --icon $icon `
     --collect-all vgamepad --hidden-import pystray._win32 `
-    --add-data "$maps;mappings" --add-data "$vendor;vendor" --distpath dist --workpath build --specpath build app.py 2>&1 | Select-Object -Last 3
+    --add-data "$maps;mappings" --add-data "$vendor;vendor" --distpath $Dist --workpath build --specpath build app.py 2>&1 | Select-Object -Last 3
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed with exit code $LASTEXITCODE" }
-Get-Item dist\D2X.exe | Select-Object Name, Length
+Get-Item (Join-Path $Dist 'D2X.exe') | Select-Object Name, Length

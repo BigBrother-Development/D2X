@@ -28,6 +28,15 @@ Output: `dist\D2X.exe`. To run from source instead: `.\.venv\Scripts\python.exe 
 
 ### The ViGEmBus driver
 
+## Updates
+
+The EXE checks GitHub for a newer release a few seconds after it starts, then at most once a day. When there is one, the window shows **Update** and **Later**. Nothing downloads until you click **Update**. **Check for updates** at the bottom checks right away.
+
+- It asks the GitHub API for the latest release of this repository, with no login or personal data. Only tags of the form `vX.Y.Z` count.
+- It downloads `D2X.exe` from this repository's release page only, and uses the file only if its size and SHA-256 match what GitHub lists for the release asset.
+- It then renames the running `D2X.exe` to `D2X.exe.old`, puts the new file in its place, restarts, and deletes the old file. Your settings and mappings are not touched.
+- A copy run from source (`python app.py`) opens the release page instead of replacing itself.
+
 The virtual pad needs the ViGEmBus driver. The EXE bundles the installer (version 1.17.333, taken from the vgamepad package). If the driver is missing, the window shows an **Install driver** button; it runs the bundled installer and asks for administrator permission once. If the driver is already installed, nothing extra is needed.
 
 ViGEmBus is end-of-life upstream. It still works, but it is no longer updated.

@@ -4,3 +4,5 @@ pystray==0.19.5
 # Pillow 12.x makes PyInstaller crash during analysis on Python 3.10.0; 10.4.0 builds fine.
 Pillow==10.4.0
 pyinstaller==6.22.3
+# CA list for the update check (the Windows store failed on api.github.com with this Python's OpenSSL)
+certifi==2026.11.20
