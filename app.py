@@ -1,9 +1,16 @@
 """D2X (DInput to XInput): graphical front end."""
-import ctypes, os, queue, sys, threading, time, traceback
+import atexit, ctypes, faulthandler, os, queue, sys, threading, time, traceback
+
+if "--watch" in sys.argv:  # exit watcher process (see watcher.py): must not load pygame or tkinter
+    import watcher
+    watcher.run(int(sys.argv[sys.argv.index("--watch") + 1]))
+    sys.exit(0)
 
 import engine as eng  # must be imported first: sets the SDL environment before pygame loads
 import hidhide
+import perf
 import storage
+import watcher
 from icon import make_icon
 
 import tkinter as tk
@@ -27,6 +34,7 @@ class App:
         self.wiz_handled = True
         self.dev_guids = []        # guid for each device entry (index + 1, 0 is Auto)
         self.screenshot = screenshot
+        self._ui_tick = time.time()
 
         self.engine = eng.Engine()
         self._apply_mapping_to_engine(self.settings.get("mapping"))
@@ -293,7 +301,15 @@ class App:
         self.root.destroy()
 
     # ---- polling ----
+    def describe(self):
+        """One-line status for the heartbeat file (runs on the heartbeat thread, takes no locks)."""
+        now = time.time()
+        e = self.engine
+        return "engine_alive=%s stage=%s engine_tick_age=%.1fs ui_tick_age=%.1fs" % (
+            e.is_alive(), e.stage, now - e.last_tick if e.last_tick else -1, now - self._ui_tick)
+
     def poll(self):
+        self._ui_tick = time.time()
         try:
             self._poll()
         except Exception:
@@ -407,6 +423,24 @@ def single_instance():
     return ctypes.windll.kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
 
 
+def setup_diagnostics():
+    """The exe is windowed (no stderr), so a native crash or an uncaught error would otherwise leave no trace."""
+    storage.ensure_dirs()
+    try:  # faulthandler writes the Python stack of every thread on a native crash (access violation etc.)
+        global _fault_file
+        _fault_file = open(os.path.join(storage.DATA_DIR, "d2x-crash.log"), "a", buffering=1)
+        _fault_file.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "session start pid %d\n" % os.getpid())
+        faulthandler.enable(_fault_file, all_threads=True)
+    except Exception:
+        pass
+    sys.excepthook = lambda *a: storage.log("uncaught: " + "".join(traceback.format_exception(*a)))
+    threading.excepthook = lambda a: storage.log(
+        "uncaught in thread %s: %s" % (a.thread.name if a.thread else "?",
+                                       "".join(traceback.format_exception(a.exc_type, a.exc_value, a.exc_traceback))))
+    storage.log("D2X started, pid %d" % os.getpid())
+    atexit.register(lambda: storage.log("D2X exiting normally, pid %d" % os.getpid()))
+
+
 def main():
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -418,8 +452,13 @@ def main():
         ctypes.windll.user32.MessageBoxW(0, "D2X is already running (check the system tray).",
                                          storage.APP_NAME, 0x40)
         return
+    setup_diagnostics()
+    perf.boost_process()
+    if not shot:
+        watcher.spawn(os.getpid())
     try:
         app = App(autostart="--autostart" in args, screenshot=shot)
+        watcher.start_heartbeat(app.describe)
         app.root.mainloop()
     except Exception:
         storage.ensure_dirs()

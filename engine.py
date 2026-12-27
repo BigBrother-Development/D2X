@@ -12,6 +12,7 @@ import pygame
 import storage
 import hidhide
 import keysend
+import perf
 
 # Xbox 360 pads (including our own virtual one) are already XInput: never offer them as a source.
 EXCLUDE_VIDPID = {"045E:028E"}
@@ -187,6 +188,8 @@ class Engine(threading.Thread):
         self.keys = keysend.KeySender()   # only touched from the engine thread
         self.hider = hidhide.Hider()
         self._hide_next = 0.0
+        self.stage = "init"      # for the heartbeat file: what the loop was last doing
+        self.last_tick = 0.0     # for the heartbeat file: when the loop last ran
         self._hid_dirty = True   # first pass also cleans up after a crashed earlier run
         self._st = {
             "driver": "starting", "driver_msg": "",
@@ -281,12 +284,16 @@ class Engine(threading.Thread):
     def _scan(self):
         devs = []
         for i in range(pygame.joystick.get_count()):
-            j = pygame.joystick.Joystick(i)
-            g = j.get_guid()
+            try:  # a pad that drops (Bluetooth) while being listed raises here; skip it, do not crash
+                j = pygame.joystick.Joystick(i)
+                g = j.get_guid()
+                name = j.get_name()
+            except pygame.error:
+                continue
             vp = guid_vidpid(g)
             if vp in EXCLUDE_VIDPID:
                 continue
-            devs.append({"index": i, "guid": g, "name": j.get_name(), "vidpid": vp})
+            devs.append({"index": i, "guid": g, "name": name, "vidpid": vp})
         return devs
 
     def _pick(self, devices):
@@ -302,6 +309,8 @@ class Engine(threading.Thread):
         return devices[0] if devices else None
 
     def run(self):
+        storage.log("engine started")
+        perf.boost_thread()
         try:
             self._main()
         except Exception:
@@ -310,9 +319,11 @@ class Engine(threading.Thread):
                 f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "engine crashed\n" + traceback.format_exc() + "\n")
             self._set(driver="error", driver_msg="Engine crashed, see the log file")
         finally:
+            storage.log("engine stopped (quit requested: %s)" % self.quit_evt.is_set())
             self._release()
             self.pad = None
-            self.hider.unhide()
+            ok = self.hider.unhide()
+            storage.log("unhide on exit: %s" % ("ok" if ok else "FAILED, controller left hidden"))
 
     def _main(self):
         pygame.display.init()
@@ -321,77 +332,123 @@ class Engine(threading.Thread):
         next_scan = 0.0
         next_reinit = 0.0
         next_drv = 0.0
+        errors = 0
+        last_err_log = 0.0
         while not self.quit_evt.is_set():
-            now = time.time()
-            if self._retry_driver.is_set():
-                self._retry_driver.clear()
-                next_drv = 0.0
-            if self.pad is None and now >= next_drv:
-                self._try_driver()
-                next_drv = now + 3.0
-
-            added = False
-            for ev in pygame.event.get():
-                if ev.type == pygame.JOYDEVICEREMOVED and held and ev.instance_id == held["iid"]:
-                    held = None
-                    self._release()
-                    self._set(active_name="")
-                    next_scan = 0.0
-                elif ev.type == pygame.JOYDEVICEADDED:
-                    added = True
-
-            req, self._wiz_req = self._wiz_req, None
-            if req:
-                self._release()
-                self._run_wizard(req[0], req[1], held)
+            try:
+                held, next_scan, next_reinit, next_drv = self._tick(held, next_scan, next_reinit, next_drv)
+            except Exception:
+                # A pad dropping out (Bluetooth) can make SDL or the driver calls fail at any point. That must
+                # never end the engine: log it, let go of the pad, and rescan from scratch.
+                errors += 1
+                now = time.time()
+                if now - last_err_log > 10.0:
+                    last_err_log = now
+                    storage.log("engine loop error #%d during stage '%s', recovering\n%s" % (
+                        errors, self.stage, traceback.format_exc()))
                 held = None
-                self._rescan.set()
-
-            force = self._rescan.is_set()
-            if force or added or now >= next_scan:
-                self._rescan.clear()
-                # Re-initialising SDL's joystick subsystem enumerates every DirectInput device (slow, and it
-                # leaks a little each time), so it only happens on request or as a slow fallback while no
-                # pad is held. Never in response to JOYDEVICEADDED: init itself posts one for every attached
-                # pad (our own virtual Xbox pad included), which used to make this loop re-init forever.
-                if force or (held is None and now >= next_reinit):
-                    pygame.joystick.quit()
-                    pygame.joystick.init()
-                    pygame.event.clear(pygame.JOYDEVICEADDED)
-                    next_reinit = now + REINIT_SECS
-                    held = None
-                devices = self._scan()
-                self._set(devices=devices)
-                next_scan = now + (1.5 if held is None else 4.0)
-                target = self._pick(devices)
-                if target is None:
-                    if held:
-                        held = None
-                        self._release()
-                    self._set(active_name="")
-                elif held is None or held["guid"] != target["guid"]:
-                    j = pygame.joystick.Joystick(target["index"])
-                    held = {"j": j, "guid": target["guid"], "iid": j.get_instance_id(), "name": target["name"],
-                            "vidpid": target["vidpid"]}
-                    self._set(active_name=target["name"])
-
-            self._sync_hide(held, now)
-
-            with self._lock:
-                m = self.mapping
-            if held and m and self.pad is not None:
                 try:
-                    snap = read_snapshot(held["j"])
-                except pygame.error:
+                    self._release()
+                except Exception:
+                    pass
+                self._set(active_name="")
+                next_scan = 0.0
+                next_reinit = 0.0
+                time.sleep(0.5)
+
+    def _tick(self, held, next_scan, next_reinit, next_drv):
+        """One pass of the engine loop. Returns the loop state: (held, next_scan, next_reinit, next_drv)."""
+        now = time.time()
+        self.last_tick = now
+        self.stage = "driver"
+        if self._retry_driver.is_set():
+            self._retry_driver.clear()
+            next_drv = 0.0
+        if self.pad is None and now >= next_drv:
+            self._try_driver()
+            next_drv = now + 3.0
+
+        added = False
+        self.stage = "events"
+        for ev in pygame.event.get():
+            if ev.type == pygame.JOYDEVICEREMOVED and held and ev.instance_id == held["iid"]:
+                held = None
+                self._release()
+                self._set(active_name="")
+                next_scan = 0.0
+            elif ev.type == pygame.JOYDEVICEADDED:
+                added = True
+
+        req, self._wiz_req = self._wiz_req, None
+        if req:
+            self._release()
+            self._run_wizard(req[0], req[1], held)
+            held = None
+            self._rescan.set()
+
+        force = self._rescan.is_set()
+        if force or added or now >= next_scan:
+            self.stage = "scan"
+            self._rescan.clear()
+            # Re-initialising SDL's joystick subsystem enumerates every DirectInput device (slow, and it
+            # leaks a little each time), so it only happens on request or as a slow fallback while no
+            # pad is held. Never in response to JOYDEVICEADDED: init itself posts one for every attached
+            # pad (our own virtual Xbox pad included), which used to make this loop re-init forever.
+            if force or (held is None and now >= next_reinit):
+                held = None  # close our Joystick object before SDL's joystick subsystem is shut down
+                pygame.joystick.quit()
+                pygame.joystick.init()
+                pygame.event.clear(pygame.JOYDEVICEADDED)
+                next_reinit = now + REINIT_SECS
+            devices = self._scan()
+            self._set(devices=devices)
+            next_scan = now + (1.5 if held is None else 4.0)
+            target = self._pick(devices)
+            if target is None:
+                if held:
                     held = None
                     self._release()
+                self._set(active_name="")
+            elif held is None or held["guid"] != target["guid"]:
+                try:
+                    held = self._open(target)
+                    self._set(active_name=target["name"])
+                except pygame.error:  # the pad went away between the scan and opening it
+                    held = None
                     self._set(active_name="")
-                    continue
-                self._apply(snap, m)
-                time.sleep(0.004)
-            else:
-                self.keys.release_all()  # no pad or mapping to read: never leave a key held down
-                time.sleep(0.05)
+                    next_scan = now + 1.0
+
+        self.stage = "hide"
+        self._sync_hide(held, now)
+
+        with self._lock:
+            m = self.mapping
+        if held and m and self.pad is not None:
+            self.stage = "read"
+            try:
+                snap = read_snapshot(held["j"])
+            except pygame.error:  # the pad dropped out (Bluetooth) before SDL reported the removal
+                held = None
+                self._release()
+                self._set(active_name="")
+                next_scan = 0.0
+                return held, next_scan, next_reinit, next_drv
+            self.stage = "apply"
+            self._apply(snap, m)
+            self.stage = "idle"
+            time.sleep(0.004)
+        else:
+            self.stage = "release"
+            self.keys.release_all()  # no pad or mapping to read: never leave a key held down
+            self.stage = "idle"
+            time.sleep(0.05)
+        return held, next_scan, next_reinit, next_drv
+
+    @staticmethod
+    def _open(target):
+        j = pygame.joystick.Joystick(target["index"])
+        return {"j": j, "guid": target["guid"], "iid": j.get_instance_id(), "name": target["name"],
+                "vidpid": target["vidpid"]}
 
     def _sync_hide(self, held, now):
         if now < self._hide_next:
@@ -532,6 +589,8 @@ class Engine(threading.Thread):
             self._set(wizard_result={"status": "cancelled"})
         except WizardError as e:
             self._set(wizard_result={"status": "error", "message": str(e)})
+        except pygame.error:
+            self._set(wizard_result={"status": "error", "message": "The controller disconnected"})
         except Exception as e:
             self._set(wizard_result={"status": "error", "message": f"{type(e).__name__}: {e}"})
         finally:

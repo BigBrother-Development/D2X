@@ -1,5 +1,5 @@
 """Paths, mapping files, settings and the start-with-Windows registry entry."""
-import json, os, re, shutil, sys, winreg
+import json, os, re, shutil, sys, time, winreg
 
 APP_NAME = "D2X - DInput to XInput"
 FROZEN = getattr(sys, "frozen", False)
@@ -23,6 +23,16 @@ def ensure_dirs():
         except OSError:
             pass
     os.makedirs(MAPPINGS_DIR, exist_ok=True)
+
+
+def log(msg):
+    """Append a timestamped line to the log file. Never raises."""
+    try:
+        ensure_dirs()
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except Exception:
+        pass
 
 
 def load_settings():
